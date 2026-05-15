@@ -6,7 +6,7 @@ on:
       build_type:
         description: 'Build type'
         required: true
-        default: 'debug'
+        default: 'release'
         type: choice
         options: [debug, release]
 
@@ -15,17 +15,85 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
           java-version: '17'
+
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: '3.41.0'
           channel: 'stable'
-      - run: flutter pub get
-      - run: flutter create --platforms android .
-      - run: flutter build apk --${{ github.event.inputs.build_type }}
+
+      - name: Decode Keystore
+        run: |
+          echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 --decode > android/app/securetest.jks
+
+      - name: pub get
+        run: flutter pub get
+
+      - name: Create android folder
+        run: flutter create --platforms android .
+
+      - name: Decode Keystore after android create
+        run: |
+          echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 --decode > android/app/securetest.jks
+
+      - name: Create key.properties
+        run: |
+          cat > android/key.properties << 'KEYEOF'
+          storePassword=${{ secrets.STORE_PASSWORD }}
+          keyPassword=${{ secrets.KEY_PASSWORD }}
+          keyAlias=${{ secrets.KEY_ALIAS }}
+          storeFile=securetest.jks
+          KEYEOF
+
+      - name: Update build.gradle for signing
+        run: |
+          cat > android/app/build.gradle << 'GRADLEOF'
+          plugins {
+              id "com.android.application"
+              id "kotlin-android"
+              id "dev.flutter.flutter-gradle-plugin"
+          }
+          def keyProperties = new Properties()
+          def keyPropertiesFile = rootProject.file('key.properties')
+          if (keyPropertiesFile.exists()) {
+              keyProperties.load(new FileInputStream(keyPropertiesFile))
+          }
+          android {
+              namespace "com.alaa.securetest"
+              compileSdk 36
+              defaultConfig {
+                  applicationId "com.alaa.securetest"
+                  minSdk 24
+                  targetSdk 36
+                  versionCode 1
+                  versionName "1.0.0"
+              }
+              signingConfigs {
+                  release {
+                      keyAlias keyProperties['keyAlias']
+                      keyPassword keyProperties['keyPassword']
+                      storeFile keyProperties['storeFile'] ? file(keyProperties['storeFile']) : null
+                      storePassword keyProperties['storePassword']
+                  }
+              }
+              buildTypes {
+                  release {
+                      signingConfig signingConfigs.release
+                  }
+              }
+          }
+          flutter {
+              source "../.."
+          }
+          GRADLEOF
+
+      - name: Build APK
+        run: flutter build apk --${{ github.event.inputs.build_type }}
+
       - uses: actions/upload-artifact@v4
         with:
           name: securetest-apk
